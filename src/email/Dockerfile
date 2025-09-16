@@ -1,27 +1,36 @@
-# Copyright The OpenTelemetry Authors
-# SPDX-License-Identifier: Apache-2.0
-
-
+# -------- base image --------
 FROM ruby:3.2.2-slim AS base
 
+# -------- builder --------
 FROM base AS builder
+WORKDIR /app
 
-WORKDIR /tmp
+# Copy dependency files first for caching
+COPY Gemfile Gemfile.lock ./
 
-COPY ./src/email/Gemfile ./src/email/Gemfile.lock ./
+# Install system dependencies + Ruby gems
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential git curl ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && \
+    bundle install
 
-#RUN apk update && apk add make gcc musl-dev gcompat && bundle install
-RUN apt-get update && apt-get install build-essential -y && bundle install
+# -------- runtime --------
 FROM base AS release
-
 WORKDIR /email_server
 
-COPY ./src/email/ .
+# Copy app source code
+COPY . .
 
-RUN chmod 666 ./Gemfile.lock
-
+# Copy installed gems from builder
 COPY --from=builder /usr/local/bundle/ /usr/local/bundle/
 
-
+# Default port (can override with -e EMAIL_PORT=xxxx)
+ENV EMAIL_PORT=8080
 EXPOSE ${EMAIL_PORT}
+
+# Add a simple healthcheck
+HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
+  CMD curl -fsS http://localhost:${EMAIL_PORT}/health || exit 1
+
+# Run app
 ENTRYPOINT ["bundle", "exec", "ruby", "email_server.rb"]
