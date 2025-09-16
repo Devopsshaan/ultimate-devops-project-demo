@@ -1,36 +1,45 @@
 # -------- base image --------
-FROM ruby:3.2.2-slim AS base
+FROM ruby:3.3-slim AS base
 
 # -------- builder --------
 FROM base AS builder
 WORKDIR /app
 
-# Copy dependency files first for caching
-COPY Gemfile Gemfile.lock ./
-
-# Install system dependencies + Ruby gems
+# System deps (needed for native gems like pg, nokogiri, etc.)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential git curl ca-certificates && \
-    rm -rf /var/lib/apt/lists/* && \
-    bundle install
+    rm -rf /var/lib/apt/lists/*
+
+# Copy Gemfile & install gems (cached layer)
+COPY Gemfile Gemfile.lock ./
+RUN bundle install --jobs=4 --retry=3
 
 # -------- runtime --------
 FROM base AS release
 WORKDIR /email_server
 
+# Create non-root user for security
+RUN useradd -m -u 10001 appuser
+
+# Copy installed gems from builder
+COPY --from=builder /usr/local/bundle /usr/local/bundle/
+
 # Copy app source code
 COPY . .
 
-# Copy installed gems from builder
-COPY --from=builder /usr/local/bundle/ /usr/local/bundle/
+# ✅ Fix permissions so appuser can read/write
+RUN chown -R appuser:appuser /email_server
 
-# Default port (can override with -e EMAIL_PORT=xxxx)
+# Switch to non-root user
+USER appuser
+
+# Expose service port (default 8080)
 ENV EMAIL_PORT=8080
 EXPOSE ${EMAIL_PORT}
 
-# Add a simple healthcheck
+# Add healthcheck (calls /health endpoint)
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
   CMD curl -fsS http://localhost:${EMAIL_PORT}/health || exit 1
 
-# Run app
-ENTRYPOINT ["bundle", "exec", "ruby", "email_server.rb"]
+# Start the service
+CMD ["bundle", "exec", "ruby", "email_server.rb"]
